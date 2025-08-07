@@ -1,0 +1,105 @@
+# name: test/sql/functions/ducklake_split_batches.test
+# description: Test split_batches table function with cross-file merging
+# group: [functions]
+
+require ducklake
+
+# Test 1: Cross-file merging - two small files merge into one partition
+query TTII
+SELECT * FROM split_batches((
+  SELECT * FROM VALUES
+    ('file1.parquet', 0::UBIGINT, 3::UBIGINT),  -- 3 rows
+    ('file2.parquet', 0::UBIGINT, 2::UBIGINT)   -- 2 rows  
+  AS t(path, row_id_start, row_id_end)
+), batch_size := 10::UBIGINT) ORDER BY partition_id, path, row_id_start;
+----
+file1.parquet	0	3	0
+file2.parquet	0	2	0
+
+# Test 2: Exact batch size - each file becomes exactly one partition
+query TTII
+SELECT * FROM split_batches((
+  SELECT * FROM VALUES
+    ('file1.parquet', 0::UBIGINT, 5::UBIGINT),  -- 5 rows
+    ('file2.parquet', 0::UBIGINT, 5::UBIGINT)   -- 5 rows
+  AS t(path, row_id_start, row_id_end)
+), batch_size := 5::UBIGINT) ORDER BY partition_id, path, row_id_start;
+----
+file1.parquet	0	5	0
+file2.parquet	0	5	1
+
+# Test 3: File spans multiple partitions
+query TTII
+SELECT * FROM split_batches((
+  SELECT 'big_file.parquet'::VARCHAR as path,
+         0::UBIGINT as row_id_start,
+         25::UBIGINT as row_id_end
+), batch_size := 10::UBIGINT) ORDER BY partition_id, path, row_id_start;
+----
+big_file.parquet	0	10	0
+big_file.parquet	10	20	1
+big_file.parquet	20	25	2
+
+# Test 4: Complex cross-file merging
+# file_a: 8 rows + file_b: 4 rows = 12 rows (partition 0)
+# file_c: 15 rows -> 12 rows (partition 1) + 3 rows (start of partition 2)  
+query TTII
+SELECT * FROM split_batches((
+  SELECT * FROM VALUES
+    ('file_a.parquet', 0::UBIGINT, 8::UBIGINT),   -- 8 rows
+    ('file_b.parquet', 0::UBIGINT, 4::UBIGINT),   -- 4 rows (fills partition 0)
+    ('file_c.parquet', 0::UBIGINT, 15::UBIGINT)   -- 15 rows (partition 1 + 2)
+  AS t(path, row_id_start, row_id_end)
+), batch_size := 12::UBIGINT) ORDER BY partition_id, path, row_id_start;
+----
+file_a.parquet	0	8	0
+file_b.parquet	0	4	0
+file_c.parquet	0	12	1
+file_c.parquet	12	15	2
+
+# Test 5: Single row per file
+query TTII
+SELECT * FROM split_batches((
+  SELECT * FROM VALUES
+    ('file1.parquet', 10::UBIGINT, 11::UBIGINT),  -- 1 row
+    ('file2.parquet', 20::UBIGINT, 21::UBIGINT),  -- 1 row
+    ('file3.parquet', 30::UBIGINT, 31::UBIGINT)   -- 1 row
+  AS t(path, row_id_start, row_id_end)
+), batch_size := 2::UBIGINT) ORDER BY partition_id, path, row_id_start;
+----
+file1.parquet	10	11	0
+file2.parquet	20	21	0
+file3.parquet	30	31	1
+
+# Test 6: Empty ranges should be skipped
+query TTII
+SELECT * FROM split_batches((
+  SELECT * FROM VALUES
+    ('file1.parquet', 0::UBIGINT, 3::UBIGINT),   -- 3 rows
+    ('empty.parquet', 10::UBIGINT, 10::UBIGINT), -- 0 rows (should be skipped)
+    ('file2.parquet', 0::UBIGINT, 2::UBIGINT)    -- 2 rows
+  AS t(path, row_id_start, row_id_end)
+), batch_size := 5::UBIGINT) ORDER BY partition_id, path, row_id_start;
+----
+file1.parquet	0	3	0
+file2.parquet	0	2	0
+
+# Test error cases
+
+# Test 7: batch_size must be provided
+statement error
+SELECT * FROM split_batches((SELECT 'file'::VARCHAR as path, 0::UBIGINT as row_id_start, 10::UBIGINT as row_id_end));
+----
+split_batches requires named parameter: batch_size
+
+# Test 8: batch_size must be > 0
+statement error
+SELECT * FROM split_batches((SELECT 'file'::VARCHAR as path, 0::UBIGINT as row_id_start, 10::UBIGINT as row_id_end), batch_size := 0::UBIGINT);
+----
+batch_size must be greater than 0
+
+# Test 9: Wrong input table structure
+statement error
+SELECT * FROM split_batches((SELECT 'file'::VARCHAR as path), batch_size := 5::UBIGINT);
+----
+split_batches expects input table with 3 columns: (path, row_id_start, row_id_end)

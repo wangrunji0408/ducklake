@@ -67,6 +67,9 @@ static void LoadInternal(ExtensionLoader &loader) {
 	DuckLakeCurrentSnapshotFunction current_snapshot;
 	loader.RegisterFunction(current_snapshot);
 
+	DuckLakeSplitBatchesFunction split_batches;
+	loader.RegisterFunction(split_batches);
+
 	// secrets
 	auto secret_type = DuckLakeSecret::GetSecretType();
 	loader.RegisterSecretType(secret_type);

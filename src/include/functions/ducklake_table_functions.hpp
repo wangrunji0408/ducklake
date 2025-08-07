@@ -105,4 +105,9 @@ public:
 	DuckLakeAddDataFilesFunction();
 };
 
+class DuckLakeSplitBatchesFunction : public TableFunction {
+public:
+	DuckLakeSplitBatchesFunction();
+};
+
 } // namespace duckdb
